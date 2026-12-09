@@ -292,7 +292,9 @@ song whose audio does not arrive is skipped as before.
 - Spotifast has no telemetry, analytics, or hosted service. When the lyrics
   panel is open and neither Spotify nor a local file has lyrics, it sends
   the track's artist, title, album, and length to
-  [lrclib.net](https://lrclib.net). It also checks
+  [lrclib.net](https://lrclib.net). The **Synced** button in the lyrics
+  panel, when pressed, sends the same fields to music.163.com and then to
+  lrc.red instead and shows a synced version when one answers. It also checks
   api.github.com once a day for updates. You can turn off automatic checks in
   Settings, or request one there at any time. On macOS, **Check for Updates**
   is also in the application menu. On a connection the system reports as

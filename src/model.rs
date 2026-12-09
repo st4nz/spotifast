@@ -1398,6 +1398,9 @@ pub enum Action {
     FollowLyrics,
     PauseLyricsFollow,
     RetryLyrics,
+    /// Ask Netease and lrc.red for synced lyrics, or hand back to the
+    /// normal ones when they are the ones showing.
+    SyncedLyrics,
     ToggleDevicesPopup,
     /// Ask GitHub for the latest release and report the result to the user.
     CheckForUpdates,

@@ -771,6 +771,12 @@ pub struct App {
     lyrics_retries: usize,
     /// When to ask again for lyrics a busy service didn't answer for.
     lyrics_retry_at: Option<Instant>,
+    /// Whether the panel shows the Synced button's words for this track.
+    pub lyrics_synced_shown: bool,
+    /// A Synced ask is on its way; the shown words stay meanwhile.
+    pub lyrics_synced_pending: bool,
+    /// The last Synced ask found no synced lyrics for this track.
+    pub lyrics_synced_missed: bool,
     /// `Loaded(None)` when no lyrics are available.
     pub lyrics: Loadable<Option<crate::lyrics::Lyrics>>,
     /// Whether the panel follows the current line. Manual scrolling disables
@@ -1529,6 +1535,9 @@ impl App {
             lyrics_uri: None,
             lyrics_retries: 0,
             lyrics_retry_at: None,
+            lyrics_synced_shown: false,
+            lyrics_synced_pending: false,
+            lyrics_synced_missed: false,
             lyrics: Loadable::NotLoaded,
             lyrics_following: true,
             lyrics_line_shown: None,
@@ -3250,12 +3259,38 @@ impl App {
                     }
                     Err(error) => log::warn!("rootlist unavailable: {error}"),
                 },
-                Event::Lyrics { uri, result } => {
+                Event::Lyrics {
+                    uri,
+                    result,
+                    synced,
+                } => {
                     if self.lyrics_uri.as_deref() == Some(uri.as_str()) {
-                        self.lyrics = match result {
-                            Ok(found) => Loadable::Loaded(found),
-                            Err(error) => self.lyrics_failed(error, Instant::now()),
-                        };
+                        if synced {
+                            if self.lyrics_synced_pending {
+                                self.lyrics_synced_pending = false;
+                                match result {
+                                    Ok(Some(found))
+                                        if found.synced
+                                            || (found.instrumental
+                                                && matches!(
+                                                    self.lyrics,
+                                                    Loadable::Loaded(None)
+                                                )) =>
+                                    {
+                                        self.lyrics = Loadable::Loaded(Some(found));
+                                        self.lyrics_synced_shown = true;
+                                        self.lyrics_synced_missed = false;
+                                    }
+                                    _ => self.lyrics_synced_missed = true,
+                                }
+                            }
+                        } else {
+                            self.lyrics_synced_shown = false;
+                            self.lyrics = match result {
+                                Ok(found) => Loadable::Loaded(found),
+                                Err(error) => self.lyrics_failed(error, Instant::now()),
+                            };
+                        }
                     }
                 }
                 Event::PlaylistCache {
@@ -4757,6 +4792,19 @@ impl App {
         self.request_lyrics();
     }
 
+    fn lyrics_query(now: &NowPlaying) -> crate::lyrics::Query {
+        crate::lyrics::Query {
+            artist: now
+                .artists
+                .first()
+                .map(|artist| artist.name.clone())
+                .unwrap_or_default(),
+            title: now.title.clone(),
+            album: now.album_name.clone(),
+            duration_ms: now.duration_ms,
+        }
+    }
+
     /// Asks for the playing track's lyrics unless they are here or on the
     /// way. Podcasts have no lyrics to ask for.
     pub fn request_lyrics(&mut self) {
@@ -4771,6 +4819,9 @@ impl App {
         if self.lyrics_uri.as_deref() != Some(now.uri.as_str()) {
             self.lyrics_retries = 0;
             self.lyrics_retry_at = None;
+            self.lyrics_synced_shown = false;
+            self.lyrics_synced_pending = false;
+            self.lyrics_synced_missed = false;
         }
         self.lyrics_uri = Some(now.uri.clone());
         self.lyrics_following = true;
@@ -4779,21 +4830,41 @@ impl App {
             self.lyrics = Loadable::Loaded(None);
             return;
         }
+        self.lyrics_synced_shown = false;
+        self.lyrics_synced_pending = false;
+        self.lyrics_synced_missed = false;
         self.lyrics = Loadable::Loading;
         let local_file = self.local_file(&now.uri).map(std::path::Path::to_path_buf);
+        let query = Self::lyrics_query(&now);
         self.backend.send(Command::Lyrics(Box::new(LyricsRequest {
             uri: now.uri,
-            query: crate::lyrics::Query {
-                artist: now
-                    .artists
-                    .first()
-                    .map(|artist| artist.name.clone())
-                    .unwrap_or_default(),
-                title: now.title,
-                album: now.album_name,
-                duration_ms: now.duration_ms,
-            },
+            query,
             local_file,
+            synced: false,
+        })));
+    }
+
+    /// Asks Netease and lrc.red for a synced version of the playing
+    /// track's lyrics. The words on screen stay until an answer swaps
+    /// them in; a miss changes nothing but the button's note.
+    pub fn request_synced_lyrics(&mut self) {
+        let Some(now) = self.now_playing() else {
+            return;
+        };
+        if self.lyrics_synced_pending || self.lyrics_synced_shown {
+            return;
+        }
+        if self.lyrics_uri.as_deref() != Some(now.uri.as_str()) || now.is_episode || self.offline {
+            return;
+        }
+        self.lyrics_synced_pending = true;
+        self.lyrics_synced_missed = false;
+        let query = Self::lyrics_query(&now);
+        self.backend.send(Command::Lyrics(Box::new(LyricsRequest {
+            uri: now.uri,
+            query,
+            local_file: None,
+            synced: true,
         })));
     }
 
@@ -14235,6 +14306,16 @@ impl App {
                 self.lyrics_retries = 0;
                 self.request_lyrics();
             }
+            Action::SyncedLyrics => {
+                if self.lyrics_synced_shown {
+                    self.lyrics_synced_shown = false;
+                    self.lyrics_synced_missed = false;
+                    self.lyrics = Loadable::NotLoaded;
+                    self.request_lyrics();
+                } else {
+                    self.request_synced_lyrics();
+                }
+            }
             Action::ToggleDevicesPopup => {
                 self.show_devices = !self.show_devices;
                 if self.show_devices {
@@ -18425,6 +18506,62 @@ mod tests {
         app.request_lyrics();
         assert!(app.lyrics_retry_at.is_none(), "the next song starts clean");
         assert_eq!(app.lyrics_retries, 0);
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn synced_lyrics_keep_current_words_until_the_synced_answer() {
+        let mut app = headless_app();
+        let ctx = egui::Context::default();
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: "spotify:track:a".into(),
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        app.request_lyrics();
+        app.lyrics = Loadable::Loaded(Some(crate::lyrics::from_text("plain words").unwrap()));
+
+        app.apply(Action::SyncedLyrics, &ctx);
+        assert!(app.lyrics_synced_pending, "the ask is on its way");
+        assert!(
+            !app.lyrics_synced_shown,
+            "the words on screen are still the normal ones"
+        );
+        assert!(
+            matches!(&app.lyrics, Loadable::Loaded(Some(found)) if !found.synced),
+            "the current lyrics stay up while synced ones are asked for"
+        );
+
+        app.handle_backend_events(vec![Event::Lyrics {
+            uri: "spotify:track:a".into(),
+            result: Ok(None),
+            synced: true,
+        }]);
+        assert!(!app.lyrics_synced_pending);
+        assert!(app.lyrics_synced_missed, "no synced lyrics were found");
+        assert!(
+            matches!(&app.lyrics, Loadable::Loaded(Some(found)) if !found.synced),
+            "a miss keeps the words already showing"
+        );
+
+        app.apply(Action::SyncedLyrics, &ctx);
+        assert!(app.lyrics_synced_pending);
+        assert!(!app.lyrics_synced_missed, "asking again clears the miss");
+        app.handle_backend_events(vec![Event::Lyrics {
+            uri: "spotify:track:a".into(),
+            result: Ok(Some(crate::lyrics::from_text("[00:01.00] timed").unwrap())),
+            synced: true,
+        }]);
+        assert!(!app.lyrics_synced_pending);
+        assert!(app.lyrics_synced_shown);
+        assert!(matches!(&app.lyrics, Loadable::Loaded(Some(found)) if found.synced));
+
+        app.apply(Action::SyncedLyrics, &ctx);
+        assert!(!app.lyrics_synced_shown, "pressing again hands back");
+        assert!(
+            matches!(app.lyrics, Loadable::Loading),
+            "the normal lyrics are asked for again"
+        );
         app.backend.shutdown();
     }
 

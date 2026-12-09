@@ -196,9 +196,11 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                     app.lyrics_following = true;
                     app.lyrics_line_shown = None;
                 }
+                synced_button(app, ui, &palette);
             });
         });
         ui.add_space(8.0);
+        synced_missed_note(app, ui, &palette);
         contents(app, ui);
     });
     let current_width = response.response.rect.width();
@@ -207,6 +209,34 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
     {
         app.settings.lyrics_width = current_width;
         app.actions.push(Action::SettingsChanged);
+    }
+}
+
+fn synced_button(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
+    if !matches!(app.lyrics, Loadable::Loaded(_)) {
+        return;
+    }
+    if theme::pill_button(
+        ui,
+        palette,
+        &pgettext(app.locale, "lyrics", "Synced"),
+        app.lyrics_synced_shown,
+    )
+    .clicked()
+    {
+        app.actions.push(Action::SyncedLyrics);
+    }
+}
+
+fn synced_missed_note(app: &App, ui: &mut egui::Ui, palette: &theme::Palette) {
+    if app.lyrics_synced_missed {
+        theme::text(
+            ui,
+            &gettext(app.locale, "No synced lyrics found."),
+            theme::regular(12.0),
+            palette.secondary,
+        );
+        ui.add_space(4.0);
     }
 }
 
@@ -906,8 +936,10 @@ fn fullscreen_header(app: &mut App, ui: &mut egui::Ui) {
             {
                 app.actions.push(Action::FollowLyrics);
             }
+            synced_button(app, ui, &palette);
         });
     });
+    synced_missed_note(app, ui, &palette);
 }
 
 fn track_heading(app: &mut App, ui: &mut egui::Ui) {

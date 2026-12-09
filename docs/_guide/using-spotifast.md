@@ -848,7 +848,11 @@ use your own Client ID, authorize it again in Settings as well.
 Choose the microphone button in the player bar, or press **L**, to open lyrics.
 A local file from a playlist shows the words in a `.lrc` file of the same name
 beside it, or in its own tags, and the cover in its tags; otherwise lyrics come
-from LRCLIB by its artist, title, album and length.
+from LRCLIB by its artist, title, album and length. Choose **Synced** in
+the lyrics panel to ask Netease and then lrc.red for a timed version
+instead; the timed words replace the ones showing, a note says when
+neither has any, and pressing **Synced** again hands back to the normal
+lyrics.
 Synced lyrics follow the playing line automatically. Scroll to pause following,
 choose **Follow** to resume it, or choose a line to jump to that part of the song.
 Scrolling to the end of synced lyrics removes the empty room once the lines

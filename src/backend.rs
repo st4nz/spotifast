@@ -909,7 +909,8 @@ pub enum Command {
         prepared: Box<crate::updates::Prepared>,
         arguments: Vec<String>,
     },
-    /// The words of a track, from LRCLIB.
+    /// The words of a track. A synced request asks Netease and lrc.red
+    /// for a synced version instead of the normal chain.
     Lyrics(Box<LyricsRequest>),
     /// The account's playlist tree, folders and all, from the session.
     Rootlist,
@@ -1035,6 +1036,9 @@ pub struct LyricsRequest {
     /// The local file a `spotify:local:` track plays from, whose own
     /// lyrics come before LRCLIB's.
     pub local_file: Option<std::path::PathBuf>,
+    /// Ask Netease and lrc.red for a synced version. The local file and
+    /// Spotify are not asked, and a miss leaves the shown words alone.
+    pub synced: bool,
 }
 
 pub enum Event {
@@ -1125,10 +1129,12 @@ pub enum Event {
         manual: bool,
         result: Result<Option<crate::updates::Release>, String>,
     },
-    /// Track lyrics, or `None` when unavailable.
+    /// Track lyrics, or `None` when unavailable. `synced` answers came
+    /// from the panel's Synced button, not the normal chain.
     Lyrics {
         uri: String,
         result: Result<Option<crate::lyrics::Lyrics>, String>,
+        synced: bool,
     },
     /// The account's playlist tree, folders and all, and which of its
     /// playlists take songs from this account.
@@ -4960,33 +4966,47 @@ impl Worker {
         let waker = self.waker.clone();
         let cache_dir = self.dirs.lyrics_cache_dir();
         let engine = self.engine.clone();
+        let synced = request.synced;
         tokio::spawn(async move {
-            // A local file's own words go first, then Spotify's: they
-            // follow the recording exactly. Everything else, a signed-out
-            // session included, falls back to LRCLIB.
-            let own = match request.local_file {
-                Some(file) => tokio::task::spawn_blocking(move || crate::local_tags::lyrics(&file))
-                    .await
-                    .ok()
-                    .flatten(),
-                None => None,
-            };
-            let exact = match own {
-                Some(found) => Some(found),
-                None => spotify_lyrics(engine, &request.uri, &cache_dir).await,
-            };
-            let result = match exact {
-                Some(found) => Ok(Some(found)),
-                None => match http {
-                    Ok(http) => crate::lyrics::fetch(&http, &cache_dir, &request.query)
+            let result = if synced {
+                // The panel's Synced button only: Netease, then lrc.red.
+                match http {
+                    Ok(http) => crate::lyrics::fetch_synced(&http, &cache_dir, &request.query)
                         .await
                         .map_err(|error| format!("{error:#}")),
                     Err(error) => Err(error),
-                },
+                }
+            } else {
+                // A local file's own words go first, then Spotify's: they
+                // follow the recording exactly. Everything else, a signed-out
+                // session included, falls back to LRCLIB.
+                let own = match request.local_file {
+                    Some(file) => {
+                        tokio::task::spawn_blocking(move || crate::local_tags::lyrics(&file))
+                            .await
+                            .ok()
+                            .flatten()
+                    }
+                    None => None,
+                };
+                let exact = match own {
+                    Some(found) => Some(found),
+                    None => spotify_lyrics(engine, &request.uri, &cache_dir).await,
+                };
+                match exact {
+                    Some(found) => Ok(Some(found)),
+                    None => match http {
+                        Ok(http) => crate::lyrics::fetch(&http, &cache_dir, &request.query)
+                            .await
+                            .map_err(|error| format!("{error:#}")),
+                        Err(error) => Err(error),
+                    },
+                }
             };
             let _ = events.send(Event::Lyrics {
                 uri: request.uri,
                 result,
+                synced,
             });
             waker.wake();
         });

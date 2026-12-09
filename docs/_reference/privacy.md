@@ -62,6 +62,12 @@ Spotifast connects only to the services below.
   20-second lookup budget, respecting `Retry-After`; search can recover when
   the exact lookup is temporarily unavailable. A failed lookup can use older
   cached lyrics, but never caches an outage as a missing transcription.
+- **Netease and lrc.red.** Only when you press **Synced** in the lyrics
+  panel, Spotifast sends the song's artist, title, album and length to
+  [music.163.com](https://music.163.com) and, when Netease has no timed
+  lyrics, to [lrc.red](https://lrc.red), and shows a synced version when
+  one answers. Nothing identifying you is included. Their answers are
+  cached separately from the normal lyrics.
 - **GitHub.** Once a day, Spotifast asks GitHub for the latest release. You
   can turn automatic checks off in Settings. Downloading an update, and the
   first opening of MilkDrop, also fetch files from GitHub. No Spotify data is
